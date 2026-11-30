@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="매뉴얼검색">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#0b5cab">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>매뉴얼 검색</title>
+<style>
+:root{--bg:#f4f6f9;--card:#fff;--fg:#1b2430;--sub:#667085;--line:#e1e6ee;--acc:#0b5cab;--mark:#ffe36e;--markfg:#1b2430}
+@media (prefers-color-scheme:dark){:root{--bg:#10151c;--card:#1a212b;--fg:#e8edf3;--sub:#9aa7b8;--line:#2a3441;--acc:#5aa2ee;--mark:#7a6400;--markfg:#fff}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic",sans-serif}
+body{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.top{position:sticky;top:0;z-index:5;background:var(--bg);padding:10px 14px 8px;border-bottom:1px solid var(--line)}
+.row{display:flex;gap:8px}
+input[type=search]{flex:1;min-width:0;font-size:17px;padding:11px 14px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--fg);outline:none;-webkit-appearance:none}
+input[type=search]:focus{border-color:var(--acc)}
+select{margin-top:8px;width:100%;font-size:14px;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg)}
+.meta{color:var(--sub);font-size:13px;padding:8px 16px 2px}
+.list{padding:6px 12px 40px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin:10px 0}
+.head{display:flex;justify-content:space-between;gap:10px;align-items:baseline;font-size:13px;color:var(--sub)}
+.fname{font-weight:600;color:var(--acc);overflow-wrap:anywhere}
+.pg{white-space:nowrap;font-weight:700;color:var(--fg)}
+.snip{margin-top:6px;font-size:15px;overflow-wrap:anywhere}
+mark{background:var(--mark);color:var(--markfg);border-radius:3px;padding:0 1px}
+.full{display:none;margin-top:8px;padding-top:8px;border-top:1px dashed var(--line);white-space:pre-wrap;font-size:14px;overflow-wrap:anywhere}
+.card.open .full{display:block}.card.open .snip{display:none}
+.hint{color:var(--sub);font-size:12px;margin-top:6px}
+.center{max-width:520px;margin:12vh auto;padding:0 22px;text-align:center}
+.btn{display:inline-block;background:var(--acc);color:#fff;border:0;border-radius:12px;padding:13px 22px;font-size:16px;font-weight:600;margin-top:14px}
+.btn.ghost{background:transparent;color:var(--acc);border:1px solid var(--line);font-size:13px;padding:7px 12px;margin:0}
+.small{font-size:13px;color:var(--sub)}
+.bar{height:6px;background:var(--line);border-radius:3px;margin:14px 0;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--acc)}
+.foot{padding:4px 16px 30px;text-align:center}
+.hidden{display:none!important}
+</style>
+</head>
+<body>
+<div id="setup" class="center hidden">
+  <h2>매뉴얼 검색</h2>
+  <p class="small">내 자료 파일(<b>manual_data.json.gz</b>)을 한 번만 불러오면, 이 기기 안에만 저장되고 이후에는 인터넷 없이 검색됩니다.</p>
+  <label class="btn">자료 파일 선택<input id="file" type="file" accept=".gz,.json,application/gzip,application/json" hidden></label>
+  <div id="setupmsg" class="small" style="margin-top:14px"></div>
+</div>
+<div id="loading" class="center hidden"><div id="loadmsg">준비 중…</div><div class="bar"><i id="loadbar"></i></div></div>
+<div id="app" class="hidden">
+  <div class="top">
+    <form id="form" class="row" autocomplete="off"><input id="q" type="search" enterkeyhint="search" placeholder="영어·한국어로 검색 (키보드 마이크 사용 가능)" autocapitalize="none" autocorrect="off" spellcheck="false"></form>
+    <select id="filter"></select>
+  </div>
+  <div id="meta" class="meta"></div>
+  <div id="list" class="list"></div>
+  <div class="foot"><button id="reimport" class="btn ghost">자료 다시 불러오기</button></div>
+</div>
+<script>
+/* 검색 엔진: BM25 + 한글 2글자 쪼개기 + 한국어->영어 용어 확장 */
+(function (root) {
+  const STOP = new Set("the of and to in a is for on or be by an are at it as".split(" "));
+
+  function tokenize(s) {
+    const out = [];
+    s = s.toLowerCase();
+    const re = /([a-z0-9]+)|([가-힣]+)/g;
+    let m;
+    while ((m = re.exec(s))) {
+      if (m[1]) {
+        const w = m[1];
+        if ((w.length >= 2 || /\d/.test(w)) && !STOP.has(w)) out.push(w);
+      } else {
+        const h = m[2];
+        if (h.length === 1) out.push(h);
+        else for (let i = 0; i < h.length - 1; i++) out.push(h.slice(i, i + 2));
+      }
+    }
+    return out;
+  }
+
+  // 한국어 -> 영어 용어 (검색어에 한글이 있으면 영어 원문도 같이 찾음)
+  const GLOSSARY = {
+    "착륙": ["landing", "land"], "이륙": ["takeoff", "take-off"], "접근": ["approach"], "진입": ["approach", "entry"],
+    "최저치": ["minima", "minimum", "minimums"], "최저": ["minimum", "minima"], "최소": ["minimum"], "한계": ["limit", "limitation"],
+    "제한": ["limit", "limitation", "restriction"], "제한값": ["limit", "limitations"], "고도": ["altitude", "height"],
+    "속도": ["speed", "velocity"], "시정": ["visibility"], "활주로": ["runway", "rwy"], "유도로": ["taxiway", "twy"],
+    "계류장": ["apron", "ramp"], "공항": ["airport", "aerodrome"], "관제": ["control", "atc"], "관제사": ["controller"],
+    "관제탑": ["tower"], "교신": ["communication", "radio"], "통신": ["communication"], "허가": ["clearance", "approval"],
+    "승인": ["approval", "authorization"], "비행계획": ["flight plan"], "회항": ["diversion", "divert"],
+    "대체공항": ["alternate"], "대체": ["alternate", "alternative"], "연료": ["fuel"], "연료량": ["fuel quantity"],
+    "중량": ["weight"], "무게": ["weight"], "균형": ["balance"], "무게중심": ["center of gravity", "cg"],
+    "엔진": ["engine"], "화재": ["fire"], "연기": ["smoke"], "비상": ["emergency"], "비상탈출": ["evacuation"],
+    "탈출": ["evacuation", "escape"], "감압": ["decompression"], "객실": ["cabin"], "승무원": ["crew", "cabin crew"],
+    "조종사": ["pilot"], "기장": ["captain", "pic"], "부기장": ["first officer", "fo"], "체크리스트": ["checklist"],
+    "절차": ["procedure"], "정상절차": ["normal procedure"], "비정상": ["abnormal"], "비정상절차": ["abnormal procedure"],
+    "경고": ["warning", "caution"], "주의": ["caution", "note"], "경보": ["alert", "warning"], "유압": ["hydraulic", "hyd"],
+    "전기": ["electrical", "elec"], "배터리": ["battery"], "발전기": ["generator"], "브레이크": ["brake", "brk"],
+    "제동": ["braking", "brake"], "자동": ["auto", "automatic"], "자동조종": ["autopilot", "ap"], "자동추력": ["autothrust", "a/thr"],
+    "착륙장치": ["landing gear", "gear"], "기어": ["gear"], "플랩": ["flap", "flaps"], "슬랫": ["slat", "slats"],
+    "날개": ["wing"], "꼬리": ["tail"], "방빙": ["anti-ice", "anti ice"], "제빙": ["de-icing", "deicing", "de-ice"],
+    "결빙": ["icing", "ice"], "착빙": ["icing", "ice accretion"], "눈": ["snow"], "비": ["rain"], "강우": ["rain"],
+    "바람": ["wind"], "측풍": ["crosswind"], "배풍": ["tailwind"], "정풍": ["headwind"], "돌풍": ["gust"],
+    "난기류": ["turbulence"], "뇌우": ["thunderstorm", "ts"], "기상": ["weather", "meteorology"], "기압": ["pressure", "qnh"],
+    "고도계": ["altimeter"], "계기": ["instrument"], "계기접근": ["instrument approach"], "정밀접근": ["precision approach"],
+    "복행": ["go-around", "go around", "missed approach"], "선회": ["turn", "circling"], "대기": ["holding", "hold"],
+    "대기방식": ["holding pattern"], "상승": ["climb"], "하강": ["descent", "descend"], "순항": ["cruise"],
+    "출발": ["departure"], "도착": ["arrival"], "항로": ["route", "airway", "enroute"], "경로": ["route"],
+    "공역": ["airspace"], "분리": ["separation"], "분리기준": ["separation minima", "separation standard"],
+    "항적난기류": ["wake turbulence"], "후류": ["wake"], "이착륙": ["takeoff landing"], "지연": ["delay"],
+    "지상": ["ground"], "견인": ["tow", "towing"], "주기": ["parking"], "급유": ["refuel", "refueling", "fueling"],
+    "위험물": ["dangerous goods", "dg"], "화물": ["cargo", "freight"], "승객": ["passenger", "pax"],
+    "보안": ["security"], "안전": ["safety"], "사고": ["accident"], "준사고": ["incident"], "보고": ["report", "reporting"],
+    "정비": ["maintenance", "mx"], "점검": ["check", "inspection"], "최소장비목록": ["mel", "minimum equipment list"],
+    "결함": ["defect", "malfunction", "fault"], "고장": ["failure", "malfunction"], "이상": ["abnormal", "fault"],
+    "운항": ["operation", "flight operation"], "운영": ["operation"], "규정": ["regulation", "rule"],
+    "시간": ["time"], "근무시간": ["duty time", "duty period"], "비행시간": ["flight time"], "휴식": ["rest"],
+    "산소": ["oxygen"], "마스크": ["mask"], "압력": ["pressure"], "온도": ["temperature"], "기온": ["temperature"],
+    "홀드오버": ["holdover"], "홀드오버타임": ["holdover time"], "활주": ["taxi"], "지상활주": ["taxi"],
+    "속도제한": ["speed limit", "speed restriction"], "형상": ["configuration", "config"], "구성": ["configuration"],
+    "추력": ["thrust"], "출력": ["power", "thrust"], "스로틀": ["throttle", "thrust lever"], "레버": ["lever"],
+    "조종면": ["flight control", "control surface"], "비행조종": ["flight control"], "조종": ["control"],
+    "항법": ["navigation", "nav"], "위치": ["position"], "비행관리": ["fms", "flight management"],
+    "허용": ["permitted", "allowed", "permissible"], "금지": ["prohibited", "not permitted", "must not"],
+    "필수": ["required", "mandatory", "must"], "해야": ["shall", "must"], "된다": ["permitted", "may"],
+    "내려도": ["land", "landing"], "내려": ["land", "descend"], "올라": ["climb"]
+  };
+
+  function expandQuery(q) {
+    const extra = new Set();
+    const runs = q.match(/[가-힣]+/g) || [];
+    for (const run of runs) {
+      if (GLOSSARY[run]) GLOSSARY[run].forEach((e) => extra.add(e));
+      for (const k in GLOSSARY) {
+        if (k.length >= 2 && k !== run && run.indexOf(k) !== -1) GLOSSARY[k].forEach((e) => extra.add(e));
+      }
+    }
+    return [...extra];
+  }
+
+  class Engine {
+    constructor() { this.docs = []; this.files = []; this.built = false; }
+
+    /* docs: [{f: 파일번호, p: 쪽, t: 글자}] , files: [파일이름] */
+    build(docs, files, onProgress) {
+      this.docs = docs; this.files = files;
+      const N = docs.length;
+      const post = new Map();
+      this.dl = new Float32Array(N);
+      let total = 0;
+      for (let i = 0; i < N; i++) {
+        const toks = tokenize(docs[i].t);
+        this.dl[i] = toks.length; total += toks.length;
+        const tf = new Map();
+        for (const t of toks) tf.set(t, (tf.get(t) || 0) + 1);
+        for (const [t, c] of tf) {
+          let a = post.get(t);
+          if (!a) { a = []; post.set(t, a); }
+          a.push(i, c);
+        }
+        if (onProgress && i % 1000 === 0) onProgress(i / N);
+      }
+      this.post = post; this.N = N; this.avgdl = total / N; this.built = true;
+    }
+
+    scoreTerms(terms) {
+      const { N, post, dl, avgdl } = this;
+      const k1 = 1.2, b = 0.75;
+      const scores = new Float32Array(N);
+      for (const [t, w] of terms) {
+        const a = post.get(t);
+        if (!a) continue;
+        const df = a.length / 2;
+        const idf = Math.log(1 + (N - df + 0.5) / (df + 0.5));
+        for (let j = 0; j < a.length; j += 2) {
+          const d = a[j], tf = a[j + 1];
+          scores[d] += w * idf * (tf * (k1 + 1)) / (tf + k1 * (1 - b + b * dl[d] / avgdl));
+        }
+      }
+      return scores;
+    }
+
+    search(query, opts = {}) {
+      const limit = opts.limit || 10;
+      const fileFilter = opts.file != null && opts.file !== "" ? Number(opts.file) : null;
+      query = query.trim();
+      if (!query) return { results: [], expanded: [] };
+      const terms = new Map();
+      for (const t of tokenize(query)) terms.set(t, (terms.get(t) || 0) + 1);
+      const expanded = expandQuery(query);
+      for (const e of expanded) for (const t of tokenize(e)) if (!terms.has(t)) terms.set(t, 0.6);
+      const scores = this.scoreTerms(terms);
+
+      let cand = [];
+      for (let i = 0; i < this.N; i++) {
+        if (scores[i] > 0 && (fileFilter === null || this.docs[i].f === fileFilter)) cand.push(i);
+      }
+      cand.sort((x, y) => scores[y] - scores[x]);
+      cand = cand.slice(0, 200);
+
+      // 검색어 문구가 그대로 들어 있으면 가산점
+      const phrases = [query.toLowerCase()];
+      for (const e of expanded) phrases.push(e.toLowerCase());
+      const ql = phrases[0];
+      const rescored = cand.map((i) => {
+        const tl = this.docs[i].t.toLowerCase();
+        let s = scores[i];
+        if (ql.length >= 3 && tl.indexOf(ql) !== -1) s *= 1.6;
+        return [i, s];
+      });
+      rescored.sort((x, y) => y[1] - x[1]);
+
+      const hl = [];
+      for (const m of query.toLowerCase().match(/[a-z0-9][a-z0-9\-\/\.]*|[가-힣]+/g) || []) {
+        if (m.length >= 2 || /\d/.test(m)) hl.push(m);
+      }
+      for (const e of expanded) hl.push(e.toLowerCase());
+      const results = rescored.slice(0, limit).map(([i, s]) => {
+        const d = this.docs[i];
+        return { id: i, file: this.files[d.f], fileNo: d.f, page: d.p, score: s, text: d.t, snippet: makeSnippet(d.t, hl) };
+      });
+      return { results, expanded, hl };
+    }
+  }
+
+  function esc(s) { return s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }
+  function escRe(s) { return s.replace(/[.*+?^${}()|[\]\\\/]/g, "\\$&"); }
+
+  // 영어 단어는 단어 경계에서만 일치(예: low가 yellow 안에서 표시되지 않게), 한글은 그대로
+  function termRe(w) {
+    const e = escRe(w);
+    return /^[a-z0-9]/i.test(w) ? "(?<![a-z0-9])" + e + "(?![a-z0-9])" : e;
+  }
+
+  function makeSnippet(text, words, width) {
+    width = width || 320;
+    const flat = text.replace(/\s+/g, " ");
+    const uniq = [...new Set(words)].filter(Boolean).sort((a, b) => b.length - a.length);
+    if (!uniq.length) return esc(flat.slice(0, width));
+    const src = uniq.map(termRe).join("|");
+    const re = new RegExp(src, "gi");
+    const pos = []; let m;
+    while ((m = re.exec(flat)) && pos.length < 400) pos.push(m.index);
+    let start = 0;
+    if (pos.length) {
+      let best = -1, bi = 0, j = 0;
+      for (let i = 0; i < pos.length; i++) {
+        while (pos[j] < pos[i] - width + 40) j++;
+        const c = i - j + 1;
+        if (c > best) { best = c; bi = j; }
+      }
+      start = width === Infinity ? 0 : Math.max(0, pos[bi] - 40);
+    }
+    const seg = flat.slice(start, start + width);
+    const re2 = new RegExp(src, "gi");
+    let out = "", last = 0;
+    while ((m = re2.exec(seg))) {
+      if (!m[0]) { re2.lastIndex++; continue; }
+      out += esc(seg.slice(last, m.index)) + "<mark>" + esc(m[0]) + "</mark>";
+      last = m.index + m[0].length;
+    }
+    out += esc(seg.slice(last));
+    return (start > 0 ? "… " : "") + out + (start + width < flat.length ? " …" : "");
+  }
+
+  root.ManualEngine = { Engine, tokenize, makeSnippet, expandQuery, GLOSSARY };
+  if (typeof module !== "undefined") module.exports = root.ManualEngine;
+})(typeof window !== "undefined" ? window : globalThis);
+
+</script>
+<script>
+(function(){
+const $=(id)=>document.getElementById(id);
+const DB="manual-search",STORE="kv",KEY="data";
+function idb(){return new Promise((res,rej)=>{const r=indexedDB.open(DB,1);r.onupgradeneeded=()=>r.result.createObjectStore(STORE);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});}
+async function idbGet(){const db=await idb();return new Promise((res,rej)=>{const t=db.transaction(STORE).objectStore(STORE).get(KEY);t.onsuccess=()=>res(t.result);t.onerror=()=>rej(t.error);});}
+async function idbSet(v){const db=await idb();return new Promise((res,rej)=>{const t=db.transaction(STORE,"readwrite");t.objectStore(STORE).put(v,KEY);t.oncomplete=()=>res();t.onerror=()=>rej(t.error);});}
+function show(id){for(const x of ["setup","loading","app"])$(x).classList.toggle("hidden",x!==id);}
+function progress(t,f){$("loadmsg").textContent=t;$("loadbar").style.width=Math.round(f*100)+"%";}
+
+async function gunzipToText(buf){
+  const u8=new Uint8Array(buf);
+  if(!(u8[0]===0x1f&&u8[1]===0x8b)) return new TextDecoder().decode(u8);
+  const ds=new DecompressionStream("gzip");
+  const stream=new Blob([buf]).stream().pipeThrough(ds);
+  return await new Response(stream).text();
+}
+
+let engine=null;
+async function start(buf){
+  show("loading");progress("자료 읽는 중…",0.05);
+  await new Promise(r=>setTimeout(r,30));
+  const text=await gunzipToText(buf);
+  progress("자료 해석 중…",0.25);await new Promise(r=>setTimeout(r,30));
+  const data=JSON.parse(text);
+  const docs=data.docs.map(d=>({f:d[0],p:d[1],t:d[2]}));
+  engine=new ManualEngine.Engine();
+  progress("검색 색인 만드는 중… (처음 한 번 몇 초)",0.3);await new Promise(r=>setTimeout(r,30));
+  engine.build(docs,data.files,(f)=>progress("검색 색인 만드는 중…",0.3+0.7*f));
+  const sel=$("filter");sel.innerHTML="";
+  sel.add(new Option("전체 문서 ("+docs.length.toLocaleString()+"쪽)",""));
+  data.files.forEach((f,i)=>sel.add(new Option(f.replace(/\.pdf$/i,""),String(i))));
+  show("app");$("q").focus();
+  if($("q").value) run();
+}
+
+function short(f){const p=f.split("/");return p[p.length-1].replace(/\.pdf$/i,"");}
+function folder(f){const p=f.split("/");return p.length>1?p.slice(0,-1).join("/")+" › ":"";}
+function run(){
+  const q=$("q").value;const list=$("list");
+  if(!q.trim()){list.innerHTML="";$("meta").textContent="";return;}
+  const t0=performance.now();
+  const {results,expanded,hl}=engine.search(q,{limit:10,file:$("filter").value});
+  const ms=Math.round(performance.now()-t0);
+  $("meta").textContent=results.length?("상위 "+results.length+"쪽 · "+ms+"ms"+(expanded.length?" · 함께 찾은 영어: "+expanded.slice(0,8).join(", "):"")):"결과가 없어요. 다른 단어로 검색해 보세요.";
+  list.innerHTML="";
+  for(const r of results){
+    const c=document.createElement("div");c.className="card";
+    const full=ManualEngine.makeSnippet(r.text,hl,Infinity);
+    c.innerHTML='<div class="head"><span class="fname"></span><span class="pg">p.'+r.page+'</span></div><div class="snip">'+r.snippet+'</div><div class="full">'+full+'</div><div class="hint">눌러서 이 쪽 전체 보기/접기</div>';
+    c.querySelector(".fname").textContent=folder(r.file)+short(r.file);
+    c.addEventListener("click",()=>c.classList.toggle("open"));
+    list.appendChild(c);
+  }
+  window.scrollTo(0,0);
+}
+let timer=null;
+$("q").addEventListener("input",()=>{clearTimeout(timer);timer=setTimeout(run,250);});
+$("form").addEventListener("submit",(e)=>{e.preventDefault();$("q").blur();run();});
+$("filter").addEventListener("change",run);
+$("reimport").addEventListener("click",()=>{show("setup");});
+$("file").addEventListener("change",async(e)=>{
+  const f=e.target.files[0];if(!f)return;
+  $("setupmsg").textContent="저장 중…";
+  try{const buf=await f.arrayBuffer();await idbSet(buf);await start(buf);}
+  catch(err){show("setup");$("setupmsg").textContent="불러오지 못했어요: "+err.message;}
+});
+(async()=>{
+  try{ if(navigator.storage&&navigator.storage.persist) navigator.storage.persist(); }catch(e){}
+  if("serviceWorker" in navigator){try{navigator.serviceWorker.register("sw.js");}catch(e){}}
+  let buf=null;try{buf=await idbGet();}catch(e){}
+  if(buf){try{await start(buf);return;}catch(err){}}
+  show("setup");
+})();
+})();
+</script>
+</body>
+</html>
